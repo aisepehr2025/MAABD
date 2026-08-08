@@ -1,0 +1,82 @@
+import cv2
+import math
+import time
+import mediapipe as mp
+import screen_brightness_control as sbc
+from mediapipe.tasks import python
+from mediapipe.tasks.python import vision
+
+base_options = python.BaseOptions(model_asset_path='hand_landmarker.task')
+options = vision.HandLandmarkerOptions(base_options=base_options, num_hands=2)
+detector = vision.HandLandmarker.create_from_options(options)
+
+cam = cv2.VideoCapture(0)
+
+# محدوده فاصله‌ی شست تا اشاره (بر حسب پیکسل) که میخوایم بهش نگاشت بدیم
+MIN_DIST = 20    # وقتی انگشتا کاملا بهم چسبیدن
+MAX_DIST = 200   # وقتی انگشتا کاملا باز شدن
+
+last_update_time = 0
+UPDATE_INTERVAL = 0.2  # هر چند ثانیه یکبار روشنایی سیستم رو آپدیت کنیم (چون این کار کنده)
+
+while True:
+    ret, frame = cam.read()
+    if not ret:
+        break
+
+    h, w, _ = frame.shape
+    rgb_frame = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
+    mp_image = mp.Image(image_format=mp.ImageFormat.SRGB, data=rgb_frame)
+    result = detector.detect(mp_image)
+
+    screen_brightness = None  # اگه دستی پیدا نشه، هیچ تغییری نمیدیم
+
+    if result.hand_landmarks:
+        for hand in result.hand_landmarks:
+            # رسم نقاط دست (اختیاری، برای دیدن وضعیت)
+            for point in hand:
+                x, y = int(point.x * w), int(point.y * h)
+                cv2.circle(frame, (x, y), 5, (0, 255, 0), -1)
+
+            # نوک شست = اندیس 4  |  نوک اشاره = اندیس 8
+            thumb_tip = hand[4]
+            index_tip = hand[8]
+
+            x1, y1 = int(thumb_tip.x * w), int(thumb_tip.y * h)
+            x2, y2 = int(index_tip.x * w), int(index_tip.y * h)
+
+            # خط بین دو نوک انگشت (اختیاری، فقط برای نمایش بهتر)
+            cv2.line(frame, (x1, y1), (x2, y2), (255, 0, 0), 2)
+
+            # محاسبه فاصله اقلیدسی بین دو نقطه
+            dist = math.hypot(x2 - x1, y2 - y1)
+
+            # محدود کردن فاصله بین MIN_DIST و MAX_DIST
+            dist = max(MIN_DIST, min(MAX_DIST, dist))
+
+            # نگاشت فاصله به درصد روشنایی صفحه: فاصله کم -> 0% / فاصله زیاد -> 100%
+            screen_brightness = int(((dist - MIN_DIST) / (MAX_DIST - MIN_DIST)) * 100)
+            screen_brightness = max(0, min(100, screen_brightness))
+
+            break  # فقط دست اول رو حساب می‌کنیم
+
+    # تغییر روشنایی واقعی مانیتور (با تاخیر، چون این عملیات نسبتا کنده)
+    if screen_brightness is not None and (time.time() - last_update_time) > UPDATE_INTERVAL:
+        try:
+            sbc.set_brightness(screen_brightness)
+        except Exception as e:
+            print('خطا در تنظیم روشنایی صفحه:', e)
+        last_update_time = time.time()
+
+    # نمایش مقدار روشنایی روی تصویر برای دیدن وضعیت
+    display_value = screen_brightness if screen_brightness is not None else '-'
+    cv2.putText(frame, f'Brightness: {display_value}', (10, 30),
+                cv2.FONT_HERSHEY_SIMPLEX, 1, (0, 0, 255), 2)
+
+    cv2.imshow('Hand Tracking', frame)
+
+    if cv2.waitKey(1) & 0xFF == ord('q'):
+        break
+
+cam.release()
+cv2.destroyAllWindows()
